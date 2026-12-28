@@ -19,7 +19,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-          cache: 'gradle'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -36,13 +35,11 @@ jobs:
       - name: Configure Android Permissions & SDK
         run: |
           cd workspace
-          # تنظیم دقیق minSdkVersion در build.gradle بدون خراب کردن ساختار فایل
           BUILD_GRADLE="android/app/build.gradle"
           if grep -q "minSdkVersion" "$BUILD_GRADLE"; then
             sed -i 's/minSdkVersion .*/minSdkVersion 21/g' "$BUILD_GRADLE"
           fi
 
-          # اضافه کردن مجوزهای لازم برای دسترسی به فایل‌ها در AndroidManifest.xml
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           sed -i '/<manifest/a \    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"\/>\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"\/>' "$MANIFEST"
 
@@ -50,7 +47,6 @@ jobs:
         run: |
           cd workspace
 
-          # ساخت pubspec.yaml
           cat << 'EOF' > pubspec.yaml
           name: ecu_locker
           description: "ECU NoRead Locker and Unlocker Android App"
@@ -75,7 +71,6 @@ jobs:
             uses-material-design: true
           EOF
 
-          # ساخت لایه محاسباتی EcuLockEngine
           cat << 'EOF' > lib/ecu_lock_engine.dart
           import 'dart:typed_data';
 
@@ -96,7 +91,6 @@ jobs:
           }
 
           class EcuLockEngine {
-            // رشته استاندارد NOREAD به فرمت هگز
             static const List<int> noreadBytes = [0x4E, 0x4F, 0x52, 0x45, 0x41, 0x44];
             static const int requiredFreeSpace = 128;
 
@@ -105,7 +99,6 @@ jobs:
               final Uint8List workData = Uint8List.fromList(inputData);
               final int length = workData.length;
 
-              // بررسی وجود قفل از قبل
               final List<int> existingOffsets = _findAllOccurrences(workData, noreadBytes);
               if (existingOffsets.isNotEmpty) {
                 return EcuLockResult(
@@ -117,7 +110,6 @@ jobs:
                 );
               }
 
-              // الگوریتم اصلاح‌شده: جستجوی بلوک‌های مستقل با حداقل ۱۲۸ بایت مقدار 0xFF
               final List<int> blockCandidates = [];
               int idx = 0;
               while (idx <= length - requiredFreeSpace) {
@@ -125,13 +117,13 @@ jobs:
                 for (int j = 0; j < requiredFreeSpace; j++) {
                   if (workData[idx + j] != 0xFF) {
                     isCleanBlock = false;
-                    idx += j + 1; // جهش هوشمند برای بهینه‌سازی سرعت
+                    idx += j + 1;
                     break;
                   }
                 }
                 if (isCleanBlock) {
                   blockCandidates.add(idx);
-                  idx += requiredFreeSpace; // پرش به بعد از بلوک جهت جلوگیری از تداخل
+                  idx += requiredFreeSpace;
                 }
               }
 
@@ -145,7 +137,6 @@ jobs:
                 );
               }
 
-              // انتخاب ابتدا و انتهای فضاهای آزاد پیدا شده
               final List<int> chosenOffsets = [];
               if (blockCandidates.length == 1) {
                 chosenOffsets.add(blockCandidates[0]);
@@ -154,14 +145,12 @@ jobs:
                 chosenOffsets.add(blockCandidates.last);
               }
 
-              // اعمال بایت‌های NOREAD
               for (final int offset in chosenOffsets) {
                 for (int k = 0; k < noreadBytes.length; k++) {
                   workData[offset + k] = noreadBytes[k];
                 }
               }
 
-              // راستی‌آزمایی صحت اعمال بایت‌ها
               final List<int> verifyOffsets = _findAllOccurrences(workData, noreadBytes);
               if (verifyOffsets.length != chosenOffsets.length) {
                 return EcuLockResult(
@@ -197,7 +186,6 @@ jobs:
                 );
               }
 
-              // بازگرداندن بایت‌ها به مقدار پیش‌فرض 0xFF
               for (final int offset in offsets) {
                 for (int k = 0; k < noreadBytes.length; k++) {
                   workData[offset + k] = 0xFF;
@@ -245,7 +233,6 @@ jobs:
           }
           EOF
 
-          # ساخت رابط کاربری Flutter (UI)
           cat << 'EOF' > lib/main.dart
           import 'dart:io';
           import 'dart:typed_data';
