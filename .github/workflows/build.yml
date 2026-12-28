@@ -24,8 +24,10 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Create Flutter Project Structure
+      - name: Setup Project Cleanly
         run: |
+          mkdir -p workspace
+          cd workspace
           flutter create --org com.ecushield.locker --project-name ecu_locker .
           cat << 'EOF' > pubspec.yaml
           name: ecu_locker
@@ -47,9 +49,6 @@ jobs:
           flutter:
             uses-material-design: true
           EOF
-
-      - name: Write Application Core Logic
-        run: |
           cat << 'EOF' > lib/ecu_lock_engine.dart
           import 'dart:typed_data';
 
@@ -207,9 +206,6 @@ jobs:
             }
           }
           EOF
-
-      - name: Write User Interface
-        run: |
           cat << 'EOF' > lib/main.dart
           import 'dart:io';
           import 'dart:typed_data';
@@ -410,12 +406,11 @@ jobs:
             }
           }
           EOF
-
-      - name: Build APK
-        run: flutter build apk --release
+          flutter pub get
+          flutter build apk --release
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: EcuLocker-Release-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: workspace/build/app/outputs/flutter-apk/app-release.apk
