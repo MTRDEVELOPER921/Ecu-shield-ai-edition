@@ -1,0 +1,421 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Create Flutter Project Structure
+        run: |
+          flutter create --org com.ecushield.locker --project-name ecu_locker .
+          cat << 'EOF' > pubspec.yaml
+          name: ecu_locker
+          description: "ECU NoRead Locker and Unlocker Android App"
+          publish_to: 'none'
+          version: 1.0.0+1
+          environment:
+            sdk: '>=3.0.0 <4.0.0'
+          dependencies:
+            flutter:
+              sdk: flutter
+            file_picker: ^8.0.0
+            path_provider: ^2.1.2
+            permission_handler: ^11.3.1
+          dev_dependencies:
+            flutter_test:
+              sdk: flutter
+            flutter_lints: ^3.0.0
+          flutter:
+            uses-material-design: true
+          EOF
+
+      - name: Write Application Core Logic
+        run: |
+          cat << 'EOF' > lib/ecu_lock_engine.dart
+          import 'dart:typed_data';
+
+          class EcuLockResult {
+            final Uint8List data;
+            final int replacementsCount;
+            final List<int> offsets;
+            final bool success;
+            final String message;
+
+            EcuLockResult({
+              required this.data,
+              required this.replacementsCount,
+              required this.offsets,
+              required this.success,
+              required this.message,
+            });
+          }
+
+          class EcuLockEngine {
+            static const List<int> noreadBytes = [0x4E, 0x4F, 0x52, 0x45, 0x41, 0x44];
+
+            static EcuLockResult lockEcuBinary(Uint8List inputData) {
+              final Uint8List originalBytes = Uint8List.fromList(inputData);
+              final Uint8List workData = Uint8List.fromList(inputData);
+              final int length = workData.length;
+
+              final List<int> existingOffsets = _findAllOccurrences(workData, noreadBytes);
+              if (existingOffsets.isNotEmpty) {
+                return EcuLockResult(
+                  data: originalBytes,
+                  replacementsCount: 0,
+                  offsets: existingOffsets,
+                  success: false,
+                  message: 'فایل از قبل قفل شده است.',
+                );
+              }
+
+              final List<int> candidates = [];
+              for (int i = 0; i <= length - 128; i++) {
+                bool allFf = true;
+                for (int j = 0; j < 128; j++) {
+                  if (workData[i + j] != 0xFF) {
+                    allFf = false;
+                    break;
+                  }
+                }
+                if (allFf) {
+                  candidates.add(i);
+                }
+              }
+
+              if (candidates.isEmpty) {
+                return EcuLockResult(
+                  data: originalBytes,
+                  replacementsCount: 0,
+                  offsets: [],
+                  success: false,
+                  message: 'فضای خالی ۱۲۸ بایتی معتبر برای درج قفل یافت نشد.',
+                );
+              }
+
+              final List<int> chosenOffsets = [];
+              if (candidates.length == 1) {
+                chosenOffsets.add(candidates[0]);
+              } else {
+                chosenOffsets.add(candidates[0]);
+                chosenOffsets.add(candidates.last);
+              }
+
+              for (final int offset in chosenOffsets) {
+                for (int k = 0; k < noreadBytes.length; k++) {
+                  workData[offset + k] = noreadBytes[k];
+                }
+              }
+
+              final List<int> verifyOffsets = _findAllOccurrences(workData, noreadBytes);
+              if (verifyOffsets.length != chosenOffsets.length) {
+                return EcuLockResult(
+                  data: originalBytes,
+                  replacementsCount: 0,
+                  offsets: [],
+                  success: false,
+                  message: 'تأییدیه خودکار پس از قفل ناموفق بود. فایل دست‌نخورده باقی ماند.',
+                );
+              }
+
+              return EcuLockResult(
+                data: workData,
+                replacementsCount: chosenOffsets.length,
+                offsets: chosenOffsets,
+                success: true,
+                message: 'فایل با موفقیت در ${chosenOffsets.length} ناحیه قفل شد.',
+              );
+            }
+
+            static EcuLockResult unlockEcuBinary(Uint8List inputData) {
+              final Uint8List originalBytes = Uint8List.fromList(inputData);
+              final Uint8List workData = Uint8List.fromList(inputData);
+
+              final List<int> offsets = _findAllOccurrences(workData, noreadBytes);
+              if (offsets.isEmpty) {
+                return EcuLockResult(
+                  data: originalBytes,
+                  replacementsCount: 0,
+                  offsets: [],
+                  success: false,
+                  message: 'هیچ عبارت NOREAD برای آنلاک کردن یافت نشد.',
+                );
+              }
+
+              for (final int offset in offsets) {
+                for (int k = 0; k < noreadBytes.length; k++) {
+                  workData[offset + k] = 0xFF;
+                }
+              }
+
+              final List<int> remaining = _findAllOccurrences(workData, noreadBytes);
+              if (remaining.isNotEmpty) {
+                return EcuLockResult(
+                  data: originalBytes,
+                  replacementsCount: 0,
+                  offsets: [],
+                  success: false,
+                  message: 'تأییدیه خودکار پس از آنلاک ناموفق بود. فایل دست‌نخورده باقی ماند.',
+                );
+              }
+
+              return EcuLockResult(
+                data: workData,
+                replacementsCount: offsets.length,
+                offsets: offsets,
+                success: true,
+                message: 'فایل با موفقیت در تمام ${offsets.length} ناحیه آنلاک شد.',
+              );
+            }
+
+            static List<int> _findAllOccurrences(Uint8List data, List<int> pattern) {
+              final List<int> matches = [];
+              final int limit = data.length - pattern.length;
+              for (int i = 0; i <= limit; i++) {
+                bool found = true;
+                for (int j = 0; j < pattern.length; j++) {
+                  if (data[i + j] != pattern[j]) {
+                    found = false;
+                    break;
+                  }
+                }
+                if (found) {
+                  matches.add(i);
+                  i += pattern.length - 1;
+                }
+              }
+              return matches;
+            }
+          }
+          EOF
+
+      - name: Write User Interface
+        run: |
+          cat << 'EOF' > lib/main.dart
+          import 'dart:io';
+          import 'dart:typed_data';
+          import 'package:flutter/material.dart';
+          import 'package:file_picker/file_picker.dart';
+          import 'package:path_provider/path_provider.dart';
+          import 'ecu_lock_engine.dart';
+
+          void main() {
+            runApp(const EcuShieldApp());
+          }
+
+          class EcuShieldApp extends StatelessWidget {
+            const EcuShieldApp({super.key});
+
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(
+                title: 'ECU Shield Lock',
+                debugShowCheckedModeBanner: false,
+                theme: ThemeData(
+                  brightness: Brightness.dark,
+                  primaryColor: const Color(0xFF00E676),
+                  scaffoldBackgroundColor: const Color(0xFF0F172A),
+                  cardColor: const Color(0xFF1E293B),
+                ),
+                home: const HomeScreen(),
+              );
+            }
+          }
+
+          class HomeScreen extends StatefulWidget {
+            const HomeScreen({super.key});
+
+            @override
+            State<HomeScreen> createState() => _HomeScreenState();
+          }
+
+          class _HomeScreenState extends State<HomeScreen> {
+            String? _selectedFileName;
+            String? _selectedFilePath;
+            Uint8List? _fileBytes;
+            String _statusLog = 'لطفاً فایل .bin ایسیو را انتخاب کنید.';
+            bool _isProcessing = false;
+
+            Future<void> _pickFile() async {
+              try {
+                final result = await FilePicker.platform.pickFiles(
+                  type: FileType.any,
+                  withData: true,
+                );
+
+                if (result != null && result.files.isNotEmpty) {
+                  final file = result.files.first;
+                  setState(() {
+                    _selectedFileName = file.name;
+                    _selectedFilePath = file.path;
+                    _fileBytes = file.bytes ?? (file.path != null ? File(file.path!).readAsBytesSync() : null);
+                    _statusLog = 'فایل بارگذاری شد: ${file.name}\nسایز: ${_fileBytes?.length ?? 0} بایت';
+                  });
+                }
+              } catch (e) {
+                setState(() {
+                  _statusLog = 'خطا در انتخاب فایل: $e';
+                });
+              }
+            }
+
+            Future<void> _processFile(bool isLockMode) async {
+              if (_fileBytes == null) {
+                setState(() {
+                  _statusLog = 'لطفاً ابتدا فایل .bin را انتخاب کنید.';
+                });
+                return;
+              }
+
+              setState(() {
+                _isProcessing = true;
+                _statusLog = 'در حال پردازش خودکار و بررسی امنیتی...';
+              });
+
+              await Future.delayed(const Duration(milliseconds: 300));
+
+              final result = isLockMode
+                  ? EcuLockEngine.lockEcuBinary(_fileBytes!)
+                  : EcuLockEngine.unlockEcuBinary(_fileBytes!);
+
+              if (!result.success) {
+                setState(() {
+                  _isProcessing = false;
+                  _statusLog = 'عملیات متوقف شد:\n${result.message}';
+                });
+                return;
+              }
+
+              try {
+                final directory = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
+                final String baseName = _selectedFileName ?? 'ecu_file.bin';
+                final String cleanName = baseName.endsWith('.bin') ? baseName.substring(0, baseName.length - 4) : baseName;
+                final String outName = isLockMode ? '${cleanName}_LOCKED.bin' : '${cleanName}_UNLOCKED.bin';
+                final String outPath = '${directory.path}/$outName';
+
+                final File savedFile = File(outPath);
+                await savedFile.writeAsBytes(result.data, flush: true);
+
+                setState(() {
+                  _isProcessing = false;
+                  _statusLog = 'عملیات موفقیت‌آمیز بود!\n'
+                      '${result.message}\n'
+                      'تعداد نواحی: ${result.replacementsCount}\n'
+                      'محل‌های اعمال (Hex): ${result.offsets.map((o) => '0x${o.toRadixString(16).toUpperCase()}').join(', ')}\n'
+                      'مسیر ذخیره:\n$outPath';
+                });
+              } catch (e) {
+                setState(() {
+                  _isProcessing = false;
+                  _statusLog = 'خطا در ذخیره فایل خروجی: $e';
+                });
+              }
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                appBar: AppBar(
+                  title: const Text('ECU Shield AI (NoRead)'),
+                  centerTitle: true,
+                  backgroundColor: const Color(0xFF1E293B),
+                ),
+                body: Padding(
+                  padding: const EdgeInsets.all(20.0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      ElevatedButton.icon(
+                        onPressed: _isProcessing ? null : _pickFile,
+                        icon: const Icon(Icons.file_open),
+                        label: const Text('انتخاب فایل ایسیو (.bin)'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF3B82F6),
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: _isProcessing || _fileBytes == null ? null : () => _processFile(true),
+                              icon: const Icon(Icons.lock),
+                              label: const Text('قفل فایل (NOREAD)'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFEF4444),
+                                padding: const EdgeInsets.symmetric(vertical: 16),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: _isProcessing || _fileBytes == null ? null : () => _processFile(false),
+                              icon: const Icon(Icons.lock_open),
+                              label: const Text('آنلاک فایل'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF10B981),
+                                padding: const EdgeInsets.symmetric(vertical: 16),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 24),
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1E293B),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: const Color(0xFF334155)),
+                          ),
+                          child: SingleChildScrollView(
+                            child: Text(
+                              _statusLog,
+                              style: const TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 14,
+                                height: 1.5,
+                                color: Color(0xFFE2E8F0),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+          EOF
+
+      - name: Build APK
+        run: flutter build apk --release
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EcuLocker-Release-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
