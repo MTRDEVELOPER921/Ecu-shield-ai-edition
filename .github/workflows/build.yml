@@ -15,7 +15,7 @@ jobs:
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'zulu'
+          distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Flutter
@@ -24,7 +24,7 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Setup Project Cleanly
+      - name: Generate App Files
         run: |
           mkdir -p workspace
           cd workspace
@@ -41,11 +41,9 @@ jobs:
               sdk: flutter
             file_picker: ^8.0.0
             path_provider: ^2.1.2
-            permission_handler: ^11.3.1
           dev_dependencies:
             flutter_test:
               sdk: flutter
-            flutter_lints: ^3.0.0
           flutter:
             uses-material-design: true
           EOF
@@ -246,7 +244,6 @@ jobs:
 
           class _HomeScreenState extends State<HomeScreen> {
             String? _selectedFileName;
-            String? _selectedFilePath;
             Uint8List? _fileBytes;
             String _statusLog = 'لطفاً فایل .bin ایسیو را انتخاب کنید.';
             bool _isProcessing = false;
@@ -262,7 +259,6 @@ jobs:
                   final file = result.files.first;
                   setState(() {
                     _selectedFileName = file.name;
-                    _selectedFilePath = file.path;
                     _fileBytes = file.bytes ?? (file.path != null ? File(file.path!).readAsBytesSync() : null);
                     _statusLog = 'فایل بارگذاری شد: ${file.name}\nسایز: ${_fileBytes?.length ?? 0} بایت';
                   });
